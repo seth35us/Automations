@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
 const { chromium } = require("playwright");
+const { installPopupHandlers, selectTargetMonth } = require("./page-readiness.cjs");
 
 const ROOT = __dirname;
 const ENV_FILE = path.join(ROOT, ".env");
@@ -20,10 +21,6 @@ const GAS_VENDOR = "Fry's";
 const GAS_PRICE_PER_GALLON = 3.65;
 const GAS_GALLONS = 10;
 const GAS_TOTAL = Number((GAS_PRICE_PER_GALLON * GAS_GALLONS).toFixed(2));
-const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function loadEnv(filename) {
@@ -332,13 +329,6 @@ async function openTripRecording(page) {
   await page.getByRole("button", { name: "Save", exact: true }).waitFor({ state: "visible", timeout: 20000 });
 }
 
-async function dismissPopups(page) {
-  const decline = page.getByText("No, Thanks", { exact: true });
-  if (await visible(decline)) await decline.first().click();
-  const closeCookies = page.getByRole("button", { name: "CLOSE", exact: true });
-  if (await visible(closeCookies)) await closeCookies.first().click();
-}
-
 async function returnToVanpoolTrips(page, target) {
   const vanpoolTrips = page.getByRole("link", { name: "Vanpool Trips", exact: true });
   await vanpoolTrips.waitFor({ state: "visible", timeout: 20000 });
@@ -347,22 +337,6 @@ async function returnToVanpoolTrips(page, target) {
   await page.getByRole("button", { name: "Save", exact: true }).waitFor({ state: "visible", timeout: 20000 });
   await page.getByRole("button", { name: "Approve", exact: true }).waitFor({ state: "visible", timeout: 20000 });
   await selectTargetMonth(page, target);
-}
-
-async function selectTargetMonth(page, target) {
-  const monthName = MONTH_NAMES[target.month - 1];
-  const button = page.getByRole("button", {
-    name: new RegExp(`^(previous|current) month ${monthName}$`, "i"),
-  });
-  if ((await button.count()) !== 1) {
-    throw new Error(`The ${monthName} month selector is not available; only the current and previous month can be automated.`);
-  }
-  await button.click();
-  await page.waitForFunction(
-    (label) => document.querySelector(`button[aria-label="${label}"]`)?.classList.contains("selected"),
-    (await button.getAttribute("aria-label")),
-    { timeout: 15000 }
-  );
 }
 
 function weekStartDate(target, monthText, startDay) {
@@ -488,7 +462,6 @@ async function processExpense(page, target, dryRun) {
   await page.getByRole("link", { name: "Expenses", exact: true }).click();
   await page.waitForURL(/#\/trip-recording\/expenses/, { timeout: 20000 });
   await selectTargetMonth(page, target);
-  await dismissPopups(page);
 
   const fuelTotal = numericText(await page.locator(".stats .fuel-expense .data").innerText());
   const gallonsTotal = numericText(await page.locator(".stats .fuel-gallons .data").innerText());
@@ -604,8 +577,8 @@ async function run() {
   const page = pages[0] || (await context.newPage());
 
   try {
+    await installPopupHandlers(page);
     await openTripRecording(page);
-    await dismissPopups(page);
     await selectTargetMonth(page, target);
     const exceptions = exceptionDates(target.key);
     const expense = await processExpense(page, target, args.dryRun);

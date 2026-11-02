@@ -483,6 +483,11 @@ async function startHybridBrowser() {
   const pages = context.pages();
   const page = pages[0] || (await context.newPage());
 
+  // Keep the dedicated automation tab rendering when Edge is occluded/locked.
+  // Otherwise native clicks and their animation-frame stability checks can stall.
+  const focusSession = await context.newCDPSession(page);
+  await focusSession.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+
   return {
     context,
     page,
@@ -721,6 +726,10 @@ async function signInIfNeeded(page, allowManualChallenge) {
         const solvedByCapsolver = await solveCaptchaWithCapsolver(page);
         if (solvedByCapsolver) {
           await page.waitForTimeout(1500);
+          // The solver's callback/submit may already have completed sign-in.
+          if (!page.url().toLowerCase().includes("/signin") && !(await visible(emailField))) {
+            return true;
+          }
           await page.getByRole("button", { name: "Sign in", exact: true }).click({ force: true });
           const challengeResolvedDeadline = Date.now() + 15000;
           while (Date.now() < challengeResolvedDeadline) {
@@ -767,9 +776,13 @@ async function selectDate(page, dateString) {
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
   ];
-  // Bring hybrid Edge's tab forward before the click's rendering/stability checks.
+  // Locked/occluded Edge can drop native mouse events even after a forced click.
+  // Dispatch calendar clicks directly and verify each resulting state.
+  const calendarClickOptions = { timeout: 5000 };
   await page.bringToFront();
-  await page.getByRole("combobox", { name: "Date picker, current date", exact: true }).click();
+  // The initial availability loader covers the input and intercepts even forced clicks.
+  await page.locator(".loading-bar__outer-box").waitFor({ state: "hidden", timeout: 20000 });
+  await page.getByRole("combobox", { name: "Date picker, current date", exact: true }).dispatchEvent("click", {}, calendarClickOptions);
   const calendar = page.locator('[data-qa-id="popupCalendar"]');
   await calendar.waitFor({ state: "visible", timeout: 5000 });
   const dateCell = calendar.locator(`[role="region"][aria-label="${pickerLabel}"]`);
@@ -790,7 +803,7 @@ async function selectDate(page, dateString) {
           : "Switch calendar to previous month left arrow",
       exact: true,
     });
-    await monthButton.click();
+    await monthButton.dispatchEvent("click", {}, calendarClickOptions);
     await calendar
       .locator(".an-calendar-header-title")
       .filter({ hasNotText: header })
@@ -803,7 +816,12 @@ async function selectDate(page, dateString) {
   if ((await dateCell.getAttribute("class"))?.includes("cursor-disabled")) {
     throw new Error(`${pickerLabel} is disabled in the date picker.`);
   }
-  await dateCell.click();
+  await dateCell.dispatchEvent("click", {}, calendarClickOptions);
+  await page.waitForFunction(
+    (expectedDate) => document.querySelector('input[aria-label="Date picker, current date"]')?.value.endsWith(expectedDate),
+    pickerLabel,
+    { timeout: 5000, polling: 100 }
+  );
   await page
     .waitForFunction(
       () => {
@@ -823,7 +841,7 @@ async function selectDate(page, dateString) {
         });
       },
       undefined,
-      { timeout: 15000 }
+      { timeout: 15000, polling: 100 }
     );
   await page
     .locator('[role="gridcell"][aria-label*="TRC Racquetball Court"]')
