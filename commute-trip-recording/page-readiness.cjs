@@ -40,4 +40,35 @@ async function selectTargetMonth(page, target) {
   await waitForReady(page);
 }
 
-module.exports = { installPopupHandlers, selectTargetMonth };
+async function monthlyExpenseRead(page, month) {
+  const response = await page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.request().method() === "GET" &&
+      url.pathname.endsWith("/vanpools/vanpool/expenses/monthly") &&
+      Number(url.searchParams.get("month")) === month.month &&
+      Number(url.searchParams.get("year")) === month.year;
+  }, { timeout: 30000 });
+  if (!response.ok() || await response.finished()) {
+    throw new Error(`Could not load monthly expenses for ${month.year}-${month.month}.`);
+  }
+}
+
+async function openExpenseMonth(page, target, today) {
+  // On entry the portal reads current, then previous expenses. Its last response
+  // replaces local edits even if the table already looks ready.
+  await selectTargetMonth(page, today);
+  const previous = new Date(Date.UTC(today.year, today.month - 2, 1));
+  await Promise.all([
+    monthlyExpenseRead(page, { month: previous.getUTCMonth() + 1, year: previous.getUTCFullYear() }),
+    page.getByRole("link", { name: "Expenses", exact: true }).click(),
+  ]);
+  await page.waitForURL(/#\/trip-recording\/expenses/, { timeout: 20000 });
+  if (target.month === today.month && target.year === today.year) {
+    await selectTargetMonth(page, target);
+  } else {
+    await Promise.all([monthlyExpenseRead(page, target), selectTargetMonth(page, target)]);
+  }
+  await waitForReady(page);
+}
+
+module.exports = { installPopupHandlers, selectTargetMonth, openExpenseMonth };

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
 const { chromium } = require("playwright");
-const { installPopupHandlers, selectTargetMonth } = require("./page-readiness.cjs");
+const { installPopupHandlers, selectTargetMonth, openExpenseMonth } = require("./page-readiness.cjs");
 
 const ROOT = __dirname;
 const ENV_FILE = path.join(ROOT, ".env");
@@ -458,14 +458,16 @@ function numericText(value) {
   return Number(value.replace(/[^0-9.-]/g, ""));
 }
 
-async function processExpense(page, target, dryRun) {
-  await page.getByRole("link", { name: "Expenses", exact: true }).click();
-  await page.waitForURL(/#\/trip-recording\/expenses/, { timeout: 20000 });
-  await selectTargetMonth(page, target);
+async function processExpense(page, target, dryRun, artifactsDir = ARTIFACTS_DIR) {
+  await openExpenseMonth(page, target, zonedParts());
 
   const fuelTotal = numericText(await page.locator(".stats .fuel-expense .data").innerText());
   const gallonsTotal = numericText(await page.locator(".stats .fuel-gallons .data").innerText());
   if (fuelTotal === GAS_TOTAL && gallonsTotal === GAS_GALLONS) {
+    const statuses = await page.locator(".etable-cell.status span").allTextContents();
+    if (!statuses.length || statuses.some((status) => status.trim() !== "Submitted")) {
+      throw new Error("Matching fuel totals exist without confirmed submission. Check the expense before retrying.");
+    }
     log(`The ${target.key} gas expense is already present; skipping duplicate entry.`);
     return { added: false, alreadyPresent: true };
   }
@@ -506,8 +508,8 @@ async function processExpense(page, target, dryRun) {
     { total: GAS_TOTAL, gallons: GAS_GALLONS },
     { timeout: 15000 }
   );
-  fs.writeFileSync(path.join(ARTIFACTS_DIR, "expense-after-add.html"), await page.content());
-  await page.screenshot({ path: path.join(ARTIFACTS_DIR, "expense-after-add.png"), fullPage: true });
+  fs.writeFileSync(path.join(artifactsDir, "expense-after-add.html"), await page.content());
+  await page.screenshot({ path: path.join(artifactsDir, "expense-after-add.png"), fullPage: true });
   const submitExpenses = page.getByRole("button", { name: "Submit Expenses", exact: true });
   await submitExpenses.waitFor({ state: "visible", timeout: 10000 });
   log("Submitting the staged monthly expense.");
@@ -525,7 +527,7 @@ async function processExpense(page, target, dryRun) {
   await page.waitForFunction(
     () => {
       const statuses = Array.from(document.querySelectorAll(".etable-cell.status"));
-      return statuses.length > 0 && statuses.every((status) => !status.textContent.includes("Not Submitted"));
+      return statuses.length > 0 && statuses.every((status) => status.querySelector("span")?.textContent.trim() === "Submitted");
     },
     undefined,
     { timeout: 15000 }
@@ -579,7 +581,6 @@ async function run() {
   try {
     await installPopupHandlers(page);
     await openTripRecording(page);
-    await selectTargetMonth(page, target);
     const exceptions = exceptionDates(target.key);
     const expense = await processExpense(page, target, args.dryRun);
     await returnToVanpoolTrips(page, target);
@@ -620,12 +621,16 @@ async function run() {
   }
 }
 
-run().catch(async (error) => {
-  if (!error.notificationAttempted) {
-    await notify(`The commute automation failed before trip processing started: ${error.message}`, false, {
-      month: previousMonthKey(),
-    }).catch(() => {});
-  }
-  console.error(`[${new Date().toISOString()}] ${error.stack || error.message}`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  run().catch(async (error) => {
+    if (!error.notificationAttempted) {
+      await notify(`The commute automation failed before trip processing started: ${error.message}`, false, {
+        month: previousMonthKey(),
+      }).catch(() => {});
+    }
+    console.error(`[${new Date().toISOString()}] ${error.stack || error.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { openTripRecording, processExpense };
